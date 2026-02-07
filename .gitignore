@@ -1,0 +1,8 @@
+transcript_live.txt
+asr_consumer.log
+whisper.cpp/
+chunks/*
+!chunks/.gitkeep
+models/*
+!models/.gitkeep
+__pycache__/
