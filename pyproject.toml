@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inq-transcript"
+authors = [
+    { name = "Renato Britto Araújo", email = "renatobritto@protonmail.com" }
+]
+version = "0.2.0"
+description = "Transcribe audio/video files (and live desktop audio) via whisper.cpp"
+requires-python = ">=3.10"
+dependencies = [
+    "rich>=13.0",
+]
+
+[project.scripts]
+transcript = "inq_transcript.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["inq_transcript*"]

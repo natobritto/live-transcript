@@ -1,173 +1,137 @@
-# Live Desktop Audio Transcription
+# inq-transcript
 
-This project captures all desktop audio from `asr_sink.monitor`, segments it, transcribes each segment with `whisper-cli`, and appends to `transcript_live.txt`.
+Convert audio or video files to transcripts via `whisper.cpp`, with a Rich
+terminal UI that shows progress, ETA, throughput, and the latest transcribed
+lines as they come in. Includes a `live` subcommand that streams desktop audio
+through whisper in near real time.
 
-Features:
-- Support for Ubuntu.
-- Single language transcription (en, pt-br).
-- Automatic multiple language transcription input, at a higher computational cost.
-- Automatic translation of transcripted text to english.
-- Configurable transcript accuracy mode.
-- You could manually set the audio input to be microphone or any other source.
+## Install
 
-## 1) Prerequisites
-
-Install system packages:
+The package depends only on `rich` and the `whisper.cpp` build under
+`transcript/whisper.cpp`. From the project root:
 
 ```bash
-sudo apt update
-sudo apt install -y ffmpeg git build-essential cmake
+pip install -e ./transcript
 ```
 
-Build `whisper.cpp` in this project folder:
+System requirements:
+
+- `ffmpeg` and `ffprobe` in PATH
+- `transcript/whisper.cpp` built (binary at `whisper.cpp/build/bin/whisper-cli`)
+- A whisper model in `transcript/models/` (`ggml-base.en.bin` for English,
+  `ggml-base.bin` for multilingual)
+
+Build whisper.cpp once:
 
 ```bash
-git clone https://github.com/ggerganov/whisper.cpp.git
-cd whisper.cpp
+cd transcript/whisper.cpp
 cmake -S . -B build
 cmake --build build -j
-```
-
-Download a model (example `base.en`):
-
-```bash
-cd whisper.cpp
 ./models/download-ggml-model.sh base.en
+./models/download-ggml-model.sh base    # only for multilingual
 ```
 
-The script auto-copies the model into `./models/ggml-base.en.bin` on first run.
-
-If you want Portuguese or mixed EN/PT, also download a multilingual model:
+## File mode
 
 ```bash
-cd whisper.cpp
-./models/download-ggml-model.sh base
+transcript file path/to/video.mp4
+transcript file recording.wav -o out.srt --format srt
+transcript file talk.mp4 --language pt --accuracy high --format both
+transcript file lecture.mp4 --translate --workers 3 --threads 4
 ```
 
-This provides `ggml-base.bin` (multilingual).
-Without a multilingual model, Portuguese detection/translation will not work.
-The script now tries to auto-download `base` when multilingual mode is requested (disable with `ASR_AUTO_DOWNLOAD_MODEL=0`).
+What you get on a CPU-only machine with 12 threads: roughly 10x realtime on
+`--accuracy fast`, 4-6x on `balanced`, and 1.5-3x on `high`, depending on the
+model and language.
 
-## 2) Audio Routing Setup (Desktop Audio -> ASR + Headset)
+How it works:
 
-Find sinks:
+1. `ffprobe` reads the duration.
+2. `ffmpeg` decodes to 16kHz mono PCM and splits into fixed-length wav chunks
+   (default 30s) in a temp directory.
+3. A `ThreadPoolExecutor` runs N parallel `whisper-cli` workers, each writing
+   SRT for its chunk.
+4. As each chunk finishes, the latest cues are appended to the live tail panel
+   and the progress bar updates with elapsed time, ETA, and throughput
+   relative to audio duration.
+5. When all chunks complete, the SRT cues are sorted by chunk index, shifted
+   by their chunk offset, and written to the output file.
+
+Output formats: `srt` (default), `txt`, `both`.
+
+Tuning knobs:
+
+| Flag             | Default     | Notes |
+|------------------|-------------|-------|
+| `--accuracy`     | `balanced`  | `fast` (bo=bs=1), `balanced` (3), `high` (5) |
+| `--chunk-seconds`| `30`        | Smaller = finer-grained progress + more parallelism, but more whisper startup cost |
+| `--workers`      | auto (2)    | Parallel whisper processes |
+| `--threads`      | auto        | Threads per whisper process (cores / workers) |
+| `--language`     | `auto`      | `auto`, `en`, `pt`, etc. |
+| `--translate`    | off         | Translate output to English |
+
+The default parallelism (2 workers x ~half cores each) is tuned for a 12-thread
+laptop CPU. Bump `--workers` if you have more cores.
+
+## Live mode
+
+Streams desktop audio (PulseAudio / PipeWire) through whisper as it plays. This
+preserves the original `live_transcript.py` behavior, just routed through the
+package CLI.
 
 ```bash
-pactl list short sinks
+transcript live                                     # auto language detect (EN/PT)
+transcript live --language-mode single --language en
+transcript live --language-mode multi-pass --languages en,pt
+transcript live --translation-mode english          # translate to English
+transcript live --accuracy-mode high                # slower, higher quality
+transcript live --no-tail                           # do not echo lines to stdout
 ```
 
-Create ASR capture sink:
+Prerequisites for live mode (one-time PulseAudio setup):
 
 ```bash
 pactl load-module module-null-sink sink_name=asr_sink
 pactl set-default-sink asr_sink
+# Forward to headset/speakers so you still hear audio:
+pactl load-module module-loopback source=asr_sink.monitor sink=<your_sink>
 ```
 
-Forward ASR monitor to your headset (replace sink if needed):
+Live mode writes:
 
-```bash
-pactl load-module module-loopback source=asr_sink.monitor sink=bluez_sink.AC_80_0A_42_11_8A.a2dp_sink latency_msec=30
+- `transcript_live.txt` (cumulative transcript with absolute timestamps)
+- `asr_consumer.log` (operational logs)
+- `chunks/run_<epoch>/` (transient wav chunks; auto-pruned)
+
+Stop with Ctrl+C.
+
+The original `live_transcript.py` script is preserved at the project root and
+still works standalone for users who prefer it.
+
+## Environment overrides
+
+- `WHISPER_BIN` — path to a custom `whisper-cli` binary
+- `WHISPER_MODEL` — path to a custom `.bin` model file
+- `ASR_ALLOW_ENGLISH_FALLBACK=1` — fall back to English-only model when
+  multilingual mode is requested but no multilingual model is available
+- `ASR_AUTO_DOWNLOAD_MODEL=0` — disable auto-download of the multilingual
+  model during live mode
+
+## Layout
+
 ```
-
-Quick recording test:
-
-```bash
-parec -d asr_sink.monitor --file-format=wav desktop_audio.wav
+transcript/
+  pyproject.toml
+  inq_transcript/
+    __init__.py
+    cli.py            # argparse entrypoint
+    file_mode.py      # file transcription + Rich UI
+    live_mode.py      # desktop audio streaming
+    audio.py          # ffmpeg / ffprobe helpers
+    srt.py            # SRT parsing + cue manipulation
+    whisper_env.py    # whisper.cpp binary / model / LD_LIBRARY_PATH
+  live_transcript.py  # legacy standalone script (preserved)
+  models/             # whisper model files
+  whisper.cpp/        # built whisper.cpp source tree
+  sample.mp4          # reference test input
 ```
-
-Stop test recording with `Ctrl+C`.
-
-## 3) Run Live Transcription
-
-From project folder:
-
-```bash
-python3 live_transcript.py
-```
-
-Language options:
-
-```bash
-# Attempt mixed EN/PT automatically (recommended for bilingual audio)
-python3 live_transcript.py --language-mode auto
-
-# Force one language
-python3 live_transcript.py --language-mode single --language en
-python3 live_transcript.py --language-mode single --language pt
-python3 live_transcript.py --language-mode single --language pt-br
-
-# Try both languages and pick best transcript per chunk (slower)
-python3 live_transcript.py --language-mode multi-pass --languages en,pt
-
-# Keep original language text (default)
-python3 live_transcript.py --translation-mode original
-
-# Translate output to English
-python3 live_transcript.py --translation-mode english
-
-# Improve quality (slower)
-python3 live_transcript.py --accuracy-mode high
-```
-
-Notes:
-
-- `auto` is the best "press play and forget" option for mixed English/Portuguese.
-- `multi-pass` is slower because it runs one transcription pass per language.
-- `translation-mode english` translates recognized speech to English.
-- `pt-br` is accepted and normalized to `pt` for whisper-cli compatibility.
-- For better PT-BR quality, use `--accuracy-mode high`.
-
-In another terminal, see the transcription output live (optional):
-
-```bash
-tail -f transcript_live.txt
-tail -f asr_consumer.log
-```
-
-## 4) Absolute Timestamps
-
-`transcript_live.txt` now uses absolute local wall-clock timestamps:
-
-```text
-[2026-02-07 18:25:10.123] recognized text...
-```
-
-Only the start timestamp is written (end timestamp removed).
-
-## 5) Stop and Cleanup
-
-Stop transcription with `Ctrl+C` in the script terminal.
-
-Restore normal desktop audio:
-
-```bash
-pactl unload-module module-loopback
-pactl unload-module module-null-sink
-pactl set-default-sink @DEFAULT_SINK@
-```
-
-## 6) Notes
-
-- Script automatically kills stale chunk-writer `ffmpeg` processes from this project on startup.
-- Script uses per-run chunk folders under `chunks/run_<epoch>/`.
-- Script auto-prunes chunk files and keeps only the latest 20 processed chunks.
-- Script auto-skips old backlog chunks if transcription falls behind, so transcript stays near real time.
-- If your whisper binary/model are custom:
-  - `WHISPER_BIN=/path/to/whisper-cli python3 live_transcript.py`
-  - `WHISPER_MODEL=/path/to/ggml-base.en.bin python3 live_transcript.py`
-
-## 7) Troubleshooting
-
-- No text in `transcript_live.txt`:
-  - Check `asr_consumer.log` for whisper errors.
-  - Verify audio is flowing with:
-    - `parec -d asr_sink.monitor --file-format=wav desktop_audio.wav`
-- No headset sound:
-  - Ensure loopback sink is correct from `pactl list short sinks`.
-- Wrong app routed:
-  - Use `pavucontrol` -> Playback tab and ensure apps output to `asr_sink`.
-- Portuguese not detected / always English:
-  - Verify model in logs is multilingual (`ggml-base.bin`), not `ggml-base.en.bin`.
-  - Download multilingual model:
-    - `cd whisper.cpp && ./models/download-ggml-model.sh base`
-  - Restart script.

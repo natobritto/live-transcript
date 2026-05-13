@@ -6,3 +6,8 @@ chunks/*
 models/*
 !models/.gitkeep
 __pycache__/
+*.egg-info/
+build/
+dist/
+*.mp4
+*.srt
